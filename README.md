@@ -24,6 +24,8 @@ python3 -m venv .venv
   outfit model's image encoder). After that, everything runs offline.
 * If you installed Python from python.org and see `CERTIFICATE_VERIFY_FAILED` anywhere, run
   `/Applications/Python\ 3.*/Install\ Certificates.command` once.
+* For **More → Gaps**, build the item catalog once (needs the Polyvore data in `data/polyvore`, ~10 s):
+  `.venv/bin/python -m compat.build_catalog`. It lives in `data/catalog/`, outside git.
 
 ## Use it from your iPhone
 
@@ -40,11 +42,29 @@ This prints the exact URL (your Mac's local IP, e.g. `http://192.168.1.23:8501`)
 * `run.sh` raises the upload limit to 1 GB and keeps the Mac awake (`caffeinate`) while the server runs.
 * Tip: Safari → Share → **Add to Home Screen** makes it open like an app.
 
-### Tabs
+### Features
 
-* **Scan**: upload a video from Photos and tap *Scan video*. The scan runs on the Mac in the background, so you can lock your phone and check back. New items are **added** to the closet; items it already has are skipped.
-* **Closet**: tap *Edit* to fix category, type, color, pattern, dressiness or warmth, or to delete an item. Turn on *Select to merge or delete* to merge duplicates (the first one you select keeps its photo).
-* **Outfits**: pick an occasion and weather, optionally an item that must be included. 👍/👎 votes go to `closet/feedback.json` and nudge future suggestions toward or away from those item combinations.
+**Good outfits.** Several features count *good outfits*: a top + bottom + shoes or a dress + shoes (optionally
+with outerwear) that the learned outfit model scores at or above a threshold. The threshold is calibrated on
+validation data, not picked by hand: it's the score that best separates real Polyvore outfits from fake ones
+(82% of real outfits pass, 21% of fakes; `sweep/good_outfit.json`, `python -m compat.calibrate_good`).
+`sweep/good.py` scores every outfit in a closet at once (~0.5 s for 150 items, cached).
+
+| Tab | What it does |
+|---|---|
+| **Today** | One outfit for today, picked on open. Uses today's weather automatically (Open-Meteo, no API key; set your city once in ⚙️ Settings), skips laundry and recently worn outfits, and stays the same until you tap *Show me another*. Offline, it uses the morning's forecast or asks you for the weather. |
+| **Outfits** | Pick an occasion and weather (and optionally an item that must be included). *Style scoring* switches between the learned model and the original color rules. 👍/👎 nudge future picks; **👕 I wore this** logs the outfit with today's date. |
+| **Closet** | *Edit* fixes tags or deletes an item. *Select to wash, merge or delete*: mark items **🧺 In the wash** (left out of every suggestion) or **✨ Clean**, merge duplicates, or delete. **All clean** brings everything back. |
+| **Scan** | Upload a closet video. It runs on the Mac in the background; new items are added, items already in the closet are skipped. |
+| **More → 🛍️ Will it go?** | Photo of something you might buy (in a store, or a product-page screenshot): finds and cuts out the item, counts the good outfits it makes with your closet, shows the best 3, and says **great / okay / skip** compared with your typical item of that kind. Warns about look-alikes you own. Only **I bought it** adds it to the closet. |
+| **More → 🧩 Gaps** | The one kind of item (e.g. "white sneakers") that would unlock the most new good outfits, with runner-ups and example outfits. Ideas come from ~700 kinds of item in the Polyvore catalog; kinds you own are skipped. Shopping links: placeholder only. |
+| **More → 🧳 Pack** | Trip length, weather, usual occasion and events (e.g. 5 days, cold, 1 dinner): the fewest items that give every day its own good outfit of the right dressiness and warmth, with a day-by-day list. It's a set-cover problem, solved greedily; the app explains how in plain English. |
+| **More → 🧹 Rarely worn** | Items not worn in N days and items that make few or no good outfits, each with **donate / resell / keep** and the reason. Never deletes anything. |
+| **More → 📣 Ask friends** | An "A or B?" picture of two outfits to send to friends (Save picture → share sheet). Voting links are a TODO until Sweep is hosted online. |
+
+⚙️ **Settings** (bottom of every page): city for the weather, usual occasion for Today, and how many days before a
+worn outfit can be suggested again (default 7). Everything is stored in the closet folder (`items.json`,
+`wear_log.json`, `settings.json`, `today.json`, ...).
 
 ### Filming tips
 
