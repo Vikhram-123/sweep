@@ -1,0 +1,23 @@
+{
+  "threshold": -1.1928800344467163,
+  "method": "Youden's J (max TPR - FPR) on app-shaped clothing-only validation outfits, real vs fake",
+  "model_run": "app_listwise_attn_zooclaw_fashionsiglip2_seed2",
+  "encoder": "zooclaw_fashionsiglip2",
+  "calibrated": "2026-12-13",
+  "n_outfits": 4368,
+  "n_real": 2184,
+  "auc": 0.8765083264568154,
+  "real_outfits_good": 0.8205128205128205,
+  "fake_outfits_good": 0.2097069597069597,
+  "precision_at_balanced": 0.7964444444444444,
+  "score_percentiles_real": {
+    "10": -1.2357503414154052,
+    "50": -1.0926125645637512,
+    "90": -0.9047273218631744
+  },
+  "score_percentiles_fake": {
+    "10": -1.3942945718765258,
+    "50": -1.2757812142372131,
+    "90": -1.1395304083824158
+  }
+}
