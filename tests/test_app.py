@@ -224,3 +224,20 @@ def test_pack_tool_plans_a_trip(closet):
     assert len(plan.assignments) + len(plan.unmet) == 4
     text = " ".join(m.value for m in at.markdown)
     assert "Pack these" in text and "set cover" in text
+
+
+# ---- 7. rarely worn -----------------------------------------------------------------------
+def test_declutter_tool_suggests_but_never_deletes(closet):
+    import time
+    with_model_vectors(closet, seed=4)
+    items = closet.load_items()
+    for it in items:
+        it["added_at"] = time.time() - 400 * 86400
+    closet.save_items(items)
+    at = run_app()
+    at.segmented_control(key="more_tool").set_value("declutter").run()
+    assert not at.exception, [e.value for e in at.exception]
+    text = " ".join(m.value for m in at.markdown)
+    assert any(s in text for s in ("💝 Donate", "🏷️ Resell", "📌 Keep"))
+    assert len(closet.load_items()) == len(CLOSET)   # nothing removed
+    assert not [b for b in at.button if "delete" in (b.key or "").lower() and "declutter" in (b.key or "")]

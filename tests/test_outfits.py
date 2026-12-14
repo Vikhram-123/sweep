@@ -30,7 +30,7 @@ def outfit(*ids):
 
 def test_no_torch_import():
     import subprocess
-    code = "import sweep.outfits, sweep.closet, sweep.good, sweep.wear, sweep.today, sweep.weather, sweep.gaps, sweep.packing, sys; assert 'torch' not in sys.modules and 'cv2' not in sys.modules"
+    code = "import sweep.outfits, sweep.closet, sweep.good, sweep.wear, sweep.today, sweep.weather, sweep.gaps, sweep.packing, sweep.declutter, sys; assert 'torch' not in sys.modules and 'cv2' not in sys.modules"
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
 

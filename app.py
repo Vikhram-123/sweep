@@ -687,7 +687,40 @@ def pack_tool():
                 thumb(it, caption=False)
 
 
-MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool), "gaps": ("🧩 Gaps", gaps_tool), "pack": ("🧳 Pack", pack_tool)}
+SUGGESTION_STYLE = {"donate": "💝 Donate", "resell": "🏷️ Resell", "keep": "📌 Keep"}
+
+
+def declutter_tool():
+    from sweep.declutter import review
+
+    st.markdown("#### Rarely worn")
+    st.caption("Items you haven't worn lately, and items that make few good outfits. Suggestions only: "
+               "nothing is removed unless you delete it yourself in the Closet tab.")
+    idx = closet_index()
+    if idx is None:
+        return
+    days = st.number_input("Not worn in (days)", 7, 730, 90, step=7, key="declutter_days")
+    log = CLOSET.load_wear_log()
+    if not log:
+        st.caption("No wear history yet: tap **👕 I wore this** on outfits. Until then, items count from the day "
+                   "they were added.")
+    reviews = review(load_items(), log, idx.good_counts_per_item(), int(days))
+    if not reviews:
+        st.success("Everything gets worn and pairs well. Nothing to clear out.")
+        return
+    counts = {k: sum(r.suggestion == k for r in reviews) for k in SUGGESTION_STYLE}
+    st.caption(" · ".join(f"{SUGGESTION_STYLE[k]}: {n}" for k, n in counts.items() if n))
+    for r in reviews:
+        with st.container(border=True):
+            c1, c2 = st.columns([1, 3])
+            with c1:
+                thumb(r.item, caption=False)
+            c2.markdown(f"**{item_label(r.item)}** · {SUGGESTION_STYLE[r.suggestion]}")
+            c2.caption(r.reason)
+
+
+MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool), "gaps": ("🧩 Gaps", gaps_tool), "pack": ("🧳 Pack", pack_tool),
+              "declutter": ("🧹 Rarely worn", declutter_tool)}
 
 
 def more_tab():
