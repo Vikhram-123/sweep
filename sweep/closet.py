@@ -7,6 +7,8 @@ Layout of a closet folder:
     items/<id>.png        best RGBA cutout
     items/<id>_thumb.jpg  small thumbnail on white for the phone UI
     feedback.json         outfit thumbs up/down
+    wear_log.json         outfits worn, by date
+    settings.json         app settings (repeat window, city, ...)
     debug/<scan_id>/      frames/ detections/ masks/ clusters/ for each scan
 
 No torch imports: the app imports this on every page load.
@@ -195,6 +197,43 @@ class Closet:
             fb = self.load_feedback()
             fb.append({"items": sorted(item_ids), "vote": int(vote), "ts": time.time(), **(context or {})})
             _atomic_write_json(self.feedback_path, fb)
+
+    # ---- wear history and settings -----------------------------------------------
+    @property
+    def wear_path(self) -> Path:
+        return self.root / "wear_log.json"
+
+    def load_wear_log(self) -> list[dict]:
+        if not self.wear_path.exists():
+            return []
+        with open(self.wear_path) as f:
+            return json.load(f)
+
+    def log_wear(self, item_ids: list[str], day: str | None = None, context: dict | None = None) -> None:
+        """Record that an outfit was worn on `day` (ISO date, default today)."""
+        from datetime import date
+
+        with LOCK:
+            log = self.load_wear_log()
+            log.append({"date": day or date.today().isoformat(), "items": sorted(item_ids), "ts": time.time(),
+                        **(context or {})})
+            _atomic_write_json(self.wear_path, log)
+
+    @property
+    def settings_path(self) -> Path:
+        return self.root / "settings.json"
+
+    def load_settings(self) -> dict:
+        if not self.settings_path.exists():
+            return {}
+        with open(self.settings_path) as f:
+            return json.load(f)
+
+    def update_settings(self, **fields) -> dict:
+        with LOCK:
+            s = {**self.load_settings(), **fields}
+            _atomic_write_json(self.settings_path, s)
+        return s
 
     def clear(self) -> None:
         with LOCK:

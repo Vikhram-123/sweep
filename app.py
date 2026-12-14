@@ -22,6 +22,7 @@ from sweep.colors import NAMED_COLORS, describe_name
 from sweep.compat import load_default as load_compat_model
 from sweep.outfits import OCCASIONS, WEATHER, generate_outfits
 from sweep.taxonomy import CATEGORIES, PATTERNS, SUBTYPES, subtype_attrs
+from sweep.wear import DEFAULT_REPEAT_DAYS, avoid_cores, worn_today
 
 CLOSET = Closet(os.environ.get("SWEEP_CLOSET", Path(__file__).parent / "closet"))
 CAT_ICON = {"top": "👕", "bottom": "👖", "outerwear": "🧥", "dress": "👗", "shoes": "👟"}
@@ -318,35 +319,65 @@ def outfits_tab():
     n = st.slider("How many", 3, 10, 5, key="n_outfits")
 
     feedback = CLOSET.load_feedback()
-    params = (occasion, weather, scorer, must, n, len(items), CLOSET.items_path.stat().st_mtime)
+    repeat_days = int(CLOSET.load_settings().get("repeat_days", DEFAULT_REPEAT_DAYS))
+    avoid = avoid_cores(CLOSET.load_wear_log(), by_id, repeat_days)
+    params = (occasion, weather, scorer, must, n, len(items), CLOSET.items_path.stat().st_mtime, repeat_days)
     if st.session_state.get("outfit_params") != params or st.button("Shuffle again", icon="🔄"):
         # Votes from this batch count immediately; later regenerations use them.
         st.session_state.outfit_params = params
         st.session_state.outfits = generate_outfits(items, occasion, weather, n=n, must_include=must,
-                                                    feedback=feedback, scorer=scorer, embeddings=embeddings)
+                                                    feedback=feedback, scorer=scorer, embeddings=embeddings,
+                                                    avoid_cores=avoid)
         st.session_state.voted = {}
     outs = st.session_state.get("outfits", [])
     if not outs:
-        st.warning("No complete outfits possible yet. You need tops + bottoms, or a dress.")
-        return
+        if avoid:
+            st.warning(f"Everything possible has been worn in the last {repeat_days} days. "
+                       "Lower *Don't repeat outfits for* in ⚙️ Settings below.")
+        else:
+            st.warning("No complete outfits possible yet. You need tops + bottoms, or a dress.")
+    elif avoid:
+        st.caption(f"Skipping the main pieces of {len(avoid)} outfit(s) worn in the last {repeat_days} days.")
 
     for idx, o in enumerate(outs):
-        with st.container(border=True):
-            for it in grid(o.items, max(3, len(o.items))):
-                thumb(it)
-            st.markdown("".join(f"<p class='reason'>• {r}</p>" for r in o.reasons), unsafe_allow_html=True)
-            key = ",".join(o.ids)
-            voted = st.session_state.voted.get(key)
-            c1, c2, c3 = st.columns([1, 1, 2])
-            c3.caption(f"score {o.score:+.2f}" + ("  ·  saved 👍" if voted == 1 else "  ·  saved 👎" if voted == -1 else ""))
-            if c1.button("👍", key=f"up_{idx}", disabled=voted is not None):
-                CLOSET.add_feedback(o.ids, +1, {"occasion": occasion, "weather": weather, "scorer": scorer})
-                st.session_state.voted[key] = 1
+        outfit_card(o, f"o{idx}", {"occasion": occasion, "weather": weather, "scorer": scorer})
+    settings_panel()
+
+
+def outfit_card(o, key: str, context: dict, vote: bool = True, wear: bool = True) -> None:
+    """One suggested outfit: photos, reasons, 👍/👎 and an "I wore this" button."""
+    with st.container(border=True):
+        for it in grid(o.items, max(3, len(o.items))):
+            thumb(it)
+        st.markdown("".join(f"<p class='reason'>• {r}</p>" for r in o.reasons), unsafe_allow_html=True)
+        voted = st.session_state.setdefault("voted", {}).get(",".join(o.ids))
+        c1, c2, c3, c4 = st.columns([1, 1, 2, 2])
+        c4.caption(f"score {o.score:+.2f}" + ("  ·  saved 👍" if voted == 1 else "  ·  saved 👎" if voted == -1 else ""))
+        if vote:
+            for col, v, icon in ((c1, 1, "👍"), (c2, -1, "👎")):
+                if col.button(icon, key=f"{'up' if v > 0 else 'down'}_{key}", disabled=voted is not None):
+                    CLOSET.add_feedback(o.ids, v, context)
+                    st.session_state.voted[",".join(o.ids)] = v
+                    st.rerun()
+        if wear:
+            if worn_today(CLOSET.load_wear_log(), o.ids):
+                c3.caption("✓ worn today")
+            elif c3.button("👕 I wore this", key=f"wore_{key}"):
+                CLOSET.log_wear(o.ids, context={k: v for k, v in context.items() if k in ("occasion", "weather")})
+                st.toast("Logged. It won't be suggested again for a while.")
                 st.rerun()
-            if c2.button("👎", key=f"down_{idx}", disabled=voted is not None):
-                CLOSET.add_feedback(o.ids, -1, {"occasion": occasion, "weather": weather, "scorer": scorer})
-                st.session_state.voted[key] = -1
-                st.rerun()
+
+
+def settings_panel() -> None:
+    settings = CLOSET.load_settings()
+    with st.expander("⚙️ Settings"):
+        days = st.number_input("Don't repeat outfits for (days)", 0, 60, key="set_repeat_days",
+                               value=int(settings.get("repeat_days", DEFAULT_REPEAT_DAYS)),
+                               help="After you tap “I wore this”, outfits with the same main pieces (top + bottom, "
+                                    "or the dress) aren't suggested again for this many days. 0 = no limit.")
+        if days != settings.get("repeat_days", DEFAULT_REPEAT_DAYS):
+            CLOSET.update_settings(repeat_days=int(days))
+            st.rerun()
 
 
 # ---------------------------------------------------------------------------

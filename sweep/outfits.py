@@ -255,13 +255,15 @@ def generate_outfits(
     scorer: str = "rules",
     embeddings: dict[str, np.ndarray] | None = None,
     model: CompatModel | None = None,
+    avoid_cores: set[frozenset] | None = None,
 ) -> list[Outfit]:
     """Top-n diverse outfits for the occasion/weather.
 
     scorer="model" scores visual harmony with the learned compatibility model; it needs each
     item's image embedding from the model's encoder (`embeddings`, id -> vector; see
     Closet.load_compat_embeddings) and uses the bundled weights unless
-    `model` is given.
+    `model` is given. `avoid_cores`: main-piece sets (see sweep.wear.core) not to suggest, e.g.
+    what was worn in the last few days.
     """
     fb = FeedbackModel(feedback)
     harmony = None
@@ -291,6 +293,8 @@ def generate_outfits(
         return combos[:beam]
 
     cores = [[t, b] for t in pool["top"] for b in pool["bottom"]] + [[d] for d in pool["dress"]]
+    if avoid_cores:
+        cores = [c for c in cores if frozenset(it["id"] for it in c) not in avoid_cores]
     cores = prune(cores)
     shoes = pool["shoes"] or [None]
     with_shoes = prune([c + ([s] if s else []) for c in cores for s in shoes])

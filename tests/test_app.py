@@ -65,3 +65,23 @@ def test_select_items_into_the_wash_and_back(closet):
     at.checkbox(key="sel_jeans").check().run()
     at.button(key="to_clean").click().run()
     assert {it["id"] for it in closet.load_items() if it.get("in_wash")} == {"tee_red"}
+
+
+# ---- 2. wear history -------------------------------------------------------------
+def test_i_wore_this_logs_today_and_is_not_suggested_again(closet):
+    from datetime import date
+
+    from sweep.wear import core
+
+    at = run_app()
+    first = at.session_state["outfits"][0]
+    at.button(key="wore_o0").click().run()
+    log = closet.load_wear_log()
+    assert len(log) == 1 and log[0]["date"] == date.today().isoformat() and set(log[0]["items"]) == set(first.ids)
+    worn = core(first.items)
+    at = run_app()  # a fresh visit: suggestions skip that outfit's main pieces
+    assert all(core(o.items) != worn for o in at.session_state["outfits"])
+    assert any("worn in the last 7 days" in c.value for c in at.caption)
+    at.number_input(key="set_repeat_days").set_value(0).run()
+    assert closet.load_settings()["repeat_days"] == 0
+    assert not any("worn in the last" in c.value for c in at.caption)
