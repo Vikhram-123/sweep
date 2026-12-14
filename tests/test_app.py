@@ -209,3 +209,18 @@ def test_gaps_tool_without_a_catalog_explains_how_to_build_it(closet, tmp_path, 
     at = run_app()
     at.segmented_control(key="more_tool").set_value("gaps").run()
     assert any("compat.build_catalog" in i.value for i in at.info)
+
+
+# ---- 6. packing -------------------------------------------------------------------------
+def test_pack_tool_plans_a_trip(closet):
+    with_model_vectors(closet, seed=2)
+    at = run_app()
+    at.segmented_control(key="more_tool").set_value("pack").run()
+    at.number_input(key="pack_days").set_value(3).run()
+    at.number_input(key="pack_ev_smart casual").set_value(1).run()
+    at.button(key="pack_go").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    plan = at.session_state["pack_plan"]
+    assert len(plan.assignments) + len(plan.unmet) == 4
+    text = " ".join(m.value for m in at.markdown)
+    assert "Pack these" in text and "set cover" in text

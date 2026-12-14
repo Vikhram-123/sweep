@@ -625,7 +625,69 @@ def gaps_tool():
                                 st.markdown(f"<p class='item-cap'>✨ {g.label}</p>", unsafe_allow_html=True)
 
 
-MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool), "gaps": ("🧩 Gaps", gaps_tool)}
+PACKING_EXPLAINER = """
+**How it chooses.** Every day needs its own outfit, and so does each event. An outfit can fill a slot if
+it's a *good outfit* (the learned model likes it), is about as dressy as the occasion, and is warm enough
+(or light enough) for the weather. The goal is the **fewest items** that give every slot a *different*
+outfit.
+
+That's a classic puzzle called **set cover**: choose the fewest pieces so that everything is covered.
+Finding the perfect answer means trying an enormous number of combinations, so Sweep does what most
+planners do, a **greedy** search:
+
+1. If the things already in the suitcase make another suitable outfit, use it. It's free.
+2. Otherwise, add the outfit that needs the fewest new items, preferring ones that would also suit
+   other days, then the best-looking one.
+3. Repeat until every day is covered.
+
+This is known to come out close to the best possible answer, and step 1 is where the savings come
+from: versatile pieces (jeans, white sneakers, a good jacket) get reused across many outfits.
+"""
+
+
+def pack_tool():
+    from sweep.packing import plan_packing, slots_for
+
+    st.markdown("#### Packing")
+    idx = closet_index()
+    if idx is None:
+        return
+    settings = CLOSET.load_settings()
+    c1, c2 = st.columns(2)
+    days = c1.number_input("Days", 1, 30, 5, key="pack_days")
+    daily = c2.selectbox("Most days are", list(OCCASIONS), key="pack_daily",
+                         index=list(OCCASIONS).index(settings.get("default_occasion", "casual")))
+    weather = st.segmented_control("Weather", list(WEATHER), default="mild", key="pack_weather") or "mild"
+    st.caption("Plus these events (each gets its own outfit):")
+    events = {}
+    cols = st.columns(3)
+    for k, occ in enumerate(o for o in OCCASIONS if o not in (daily, "lounge")):
+        n = cols[k % 3].number_input(occ, 0, 10, 0, key=f"pack_ev_{occ}")
+        if n:
+            events[occ] = int(n)
+    use_wash = st.toggle("Include items that are in the wash", key="pack_wash")
+    if st.button("Plan my packing", type="primary", key="pack_go"):
+        exclude = frozenset() if use_wash else frozenset(it["id"] for it in load_items() if it.get("in_wash"))
+        st.session_state.pack_plan = plan_packing(idx, slots_for(int(days), daily, events), weather, exclude)
+    with st.expander("How does it choose?"):
+        st.markdown(PACKING_EXPLAINER)
+    plan = st.session_state.get("pack_plan")
+    if plan is None:
+        return
+    by_id = {it["id"]: it for it in load_items()}
+    for n in plan.notes:
+        st.markdown(f"• {n}")
+    st.markdown(f"**Pack these {len(plan.items)}:**")
+    for it in grid([by_id[i] for i in plan.items if i in by_id], 4):
+        thumb(it)
+    for s, o in plan.assignments:
+        with st.container(border=True):
+            st.caption(f"{s.label} · {s.occasion}")
+            for it in grid([by_id[i] for i in o.ids if i in by_id], max(3, len(o.ids))):
+                thumb(it, caption=False)
+
+
+MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool), "gaps": ("🧩 Gaps", gaps_tool), "pack": ("🧳 Pack", pack_tool)}
 
 
 def more_tab():
