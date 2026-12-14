@@ -1,0 +1,67 @@
+"""The Streamlit app, driven headlessly (streamlit.testing) against a temporary closet.
+
+Items have no images and no outfit-model vectors here, so the app uses the color rules and never
+loads a vision model.
+"""
+import copy
+from pathlib import Path
+
+import pytest
+
+from sweep.closet import Closet, available
+
+from .test_outfits import CLOSET
+
+AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
+APP = Path(__file__).parents[1] / "app.py"
+
+
+@pytest.fixture
+def closet(tmp_path, monkeypatch):
+    c = Closet(tmp_path / "closet")
+    c.save_items([{**copy.deepcopy(it), "image": f"items/{it['id']}.png"} for it in CLOSET])
+    monkeypatch.setenv("SWEEP_CLOSET", str(c.root))
+    return c
+
+
+def run_app():
+    at = AppTest.from_file(str(APP), default_timeout=60).run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def suggested_ids(at) -> set[str]:
+    return {i for o in at.session_state["outfits"] for i in o.ids}
+
+
+# ---- 1. laundry ----------------------------------------------------------------
+def test_closet_laundry_api(closet):
+    closet.set_in_wash(["jeans", "sneakers"])
+    assert {it["id"] for it in closet.load_items() if it.get("in_wash")} == {"jeans", "sneakers"}
+    assert {it["id"] for it in available(closet.load_items())} == {it["id"] for it in CLOSET} - {"jeans", "sneakers"}
+    closet.set_in_wash(["jeans"], False)
+    assert [it["id"] for it in closet.load_items() if it.get("in_wash")] == ["sneakers"]
+    assert closet.all_clean() == 1 and available(closet.load_items()) == closet.load_items()
+
+
+def test_items_in_the_wash_are_left_out_of_suggestions(closet):
+    at = run_app()
+    assert "jeans" in suggested_ids(at) or "sneakers" in suggested_ids(at)
+    closet.set_in_wash(["jeans", "sneakers", "chinos"])
+    at = run_app()
+    assert not suggested_ids(at) & {"jeans", "sneakers", "chinos"}
+    assert any("3 item(s) in the wash" in c.value for c in at.caption)
+    at.button(key="all_clean").click().run()
+    assert not any(it.get("in_wash") for it in closet.load_items())
+
+
+def test_select_items_into_the_wash_and_back(closet):
+    at = run_app()
+    at.toggle(key="select_mode").set_value(True).run()
+    at.checkbox(key="sel_tee_red").check().run()
+    at.checkbox(key="sel_jeans").check().run()
+    at.button(key="to_wash").click().run()
+    assert {it["id"] for it in closet.load_items() if it.get("in_wash")} == {"tee_red", "jeans"}
+    at.checkbox(key="sel_jeans").check().run()
+    at.button(key="to_clean").click().run()
+    assert {it["id"] for it in closet.load_items() if it.get("in_wash")} == {"tee_red"}

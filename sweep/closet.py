@@ -37,6 +37,11 @@ def _atomic_write_json(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
+def available(items: list[dict]) -> list[dict]:
+    """Items that can be worn now (not in the wash)."""
+    return [it for it in items if not it.get("in_wash")]
+
+
 class Closet:
     def __init__(self, root: str | Path):
         self.root = Path(root)
@@ -71,6 +76,27 @@ class Closet:
                 if it["id"] == item_id:
                     it.update(fields)
             self.save_items(items)
+
+    # ---- laundry ------------------------------------------------------------
+    def set_in_wash(self, ids: list[str], in_wash: bool = True) -> None:
+        """Mark items as in the wash (left out of suggestions) or clean again."""
+        ids = set(ids)
+        with LOCK:
+            items = self.load_items()
+            for it in items:
+                if it["id"] in ids:
+                    it["in_wash"] = bool(in_wash)
+            self.save_items(items)
+
+    def all_clean(self) -> int:
+        """Mark everything clean; returns how many items came out of the wash."""
+        with LOCK:
+            items = self.load_items()
+            n = sum(bool(it.get("in_wash")) for it in items)
+            for it in items:
+                it["in_wash"] = False
+            self.save_items(items)
+        return n
 
     def delete_items(self, ids: list[str]) -> None:
         ids = set(ids)

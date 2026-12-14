@@ -17,7 +17,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from sweep.closet import Closet
+from sweep.closet import Closet, available
 from sweep.colors import NAMED_COLORS, describe_name
 from sweep.compat import load_default as load_compat_model
 from sweep.outfits import OCCASIONS, WEATHER, generate_outfits
@@ -136,7 +136,8 @@ def thumb(it: dict, caption: bool = True) -> None:
     else:
         st.markdown("🖼️ missing image")
     if caption:
-        st.markdown(f"<p class='item-cap'>{it['color']['name']} {it['subtype']}</p>", unsafe_allow_html=True)
+        wash = "🧺 " if it.get("in_wash") else ""
+        st.markdown(f"<p class='item-cap'>{wash}{it['color']['name']} {it['subtype']}</p>", unsafe_allow_html=True)
 
 
 def grid(items: list[dict], cols: int = 3):
@@ -250,10 +251,24 @@ def closet_tab():
     shown = [it for it in items if cat == "all" or it["category"] == cat]
     shown.sort(key=lambda it: (CATEGORIES.index(it["category"]), it["color"]["lab"][0]))
 
-    select = st.toggle("Select to merge or delete", key="select_mode")
+    n_wash = sum(bool(it.get("in_wash")) for it in items)
+    if n_wash and st.button(f"🧺 All clean ({n_wash} in the wash)", key="all_clean"):
+        CLOSET.all_clean()
+        st.toast(f"{n_wash} items back from the wash")
+        st.rerun()
+
+    select = st.toggle("Select to wash, merge or delete", key="select_mode")
     selected = [it["id"] for it in shown if select and st.session_state.get(f"sel_{it['id']}")]
     if select:
-        st.caption("Merging keeps the photo of the first-selected item.")
+        st.caption("🧺 items are left out of outfit suggestions until they're clean. "
+                   "Merging keeps the photo of the first-selected item.")
+        w1, w2 = st.columns(2)
+        for col, label, flag, key in ((w1, "🧺 In the wash", True, "to_wash"), (w2, "✨ Clean", False, "to_clean")):
+            if col.button(f"{label} ({len(selected)})", disabled=not selected, key=key):
+                CLOSET.set_in_wash(selected, flag)
+                for i in selected:
+                    st.session_state.pop(f"sel_{i}", None)
+                st.rerun()
         b1, b2 = st.columns(2)
         if b1.button(f"Merge {len(selected)}", disabled=len(selected) < 2):
             CLOSET.merge_items(selected[0], selected[1:])
@@ -278,10 +293,13 @@ def closet_tab():
 # Outfits tab
 # ---------------------------------------------------------------------------
 def outfits_tab():
-    items = load_items()
-    if not items:
+    all_items = load_items()
+    if not all_items:
         st.info("Scan your closet first.")
         return
+    items = available(all_items)
+    if len(items) < len(all_items):
+        st.caption(f"🧺 {len(all_items) - len(items)} item(s) in the wash are left out.")
     occasion = st.segmented_control("Occasion", list(OCCASIONS), default="casual", key="occasion") or "casual"
     weather = st.segmented_control("Weather", list(WEATHER), default="mild", key="weather") or "mild"
     embeddings = compat_embeddings(items)
