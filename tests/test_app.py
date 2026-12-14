@@ -241,3 +241,13 @@ def test_declutter_tool_suggests_but_never_deletes(closet):
     assert any(s in text for s in ("💝 Donate", "🏷️ Resell", "📌 Keep"))
     assert len(closet.load_items()) == len(CLOSET)   # nothing removed
     assert not [b for b in at.button if "delete" in (b.key or "").lower() and "declutter" in (b.key or "")]
+
+
+# ---- 8. ask friends -------------------------------------------------------------------------
+def test_ask_friends_makes_a_picture_and_marks_voting_todo(closet):
+    at = run_app()
+    at.segmented_control(key="more_tool").set_value("share").run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.selectbox(key="share_a").value != at.selectbox(key="share_b").value
+    assert any("TODO" in c.value and "Voting links" in c.value for c in at.caption)
+    assert len(at.get("download_button")) == 1

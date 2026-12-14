@@ -719,8 +719,55 @@ def declutter_tool():
             c2.caption(r.reason)
 
 
+def share_picture(it: dict):
+    """An item's cutout as a product shot on white (None if the image is missing)."""
+    import numpy as np
+    from PIL import Image
+
+    from sweep.embed import product_shot
+
+    p = CLOSET.root / it["image"]
+    if not p.exists():
+        return None
+    im = np.asarray(Image.open(p).convert("RGBA"))
+    return product_shot(im)
+
+
+def share_tool():
+    from sweep.share import comparison_image
+
+    st.markdown("#### Ask friends")
+    st.caption("Make an “A or B?” picture of two outfits and send it to friends.")
+    options = []
+    p = CLOSET.root / "today.json"
+    by_id = {it["id"]: it for it in load_items()}
+    if p.exists():
+        import json
+        ids = json.loads(p.read_text()).get("ids") or []
+        if ids and all(i in by_id for i in ids):
+            options.append(("Today's outfit", [by_id[i] for i in ids]))
+    for k, o in enumerate(st.session_state.get("outfits") or []):
+        options.append((f"Suggestion {k + 1}", o.items))
+    if len(options) < 2:
+        st.info("Open the **Outfits** tab first to get outfits to compare.")
+        return
+    label = lambda k: f"{options[k][0]}: " + " + ".join(it["subtype"] for it in options[k][1])
+    a = st.selectbox("Option A", range(len(options)), index=0, format_func=label, key="share_a")
+    b = st.selectbox("Option B", range(len(options)), index=1, format_func=label, key="share_b")
+    if a == b:
+        st.warning("Pick two different outfits.")
+        return
+    title = st.text_input("Question", "Which outfit?", key="share_title", max_chars=30)
+    pic = lambda its: [(share_picture(it), f"{it['color']['name']} {it['subtype']}") for it in its]
+    png = comparison_image(pic(options[a][1]), pic(options[b][1]), title or "Which outfit?")
+    st.image(png, width="stretch")
+    st.download_button("⬇️ Save picture", png, file_name="sweep-which-outfit.png", mime="image/png", key="share_dl")
+    st.caption("🗳️ Voting links: coming later. TODO: needs Sweep hosted online so friends' phones can reach it; "
+               "for now, send the picture and ask them to reply A or B.")
+
+
 MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool), "gaps": ("🧩 Gaps", gaps_tool), "pack": ("🧳 Pack", pack_tool),
-              "declutter": ("🧹 Rarely worn", declutter_tool)}
+              "declutter": ("🧹 Rarely worn", declutter_tool), "share": ("📣 Ask friends", share_tool)}
 
 
 def more_tab():
