@@ -22,6 +22,8 @@ from sweep.colors import NAMED_COLORS, describe_name
 from sweep.compat import load_default as load_compat_model
 from sweep.outfits import OCCASIONS, WEATHER, generate_outfits
 from sweep.taxonomy import CATEGORIES, PATTERNS, SUBTYPES, subtype_attrs
+from sweep import today as todays, weather as wx
+from sweep.outfits import Outfit
 from sweep.wear import DEFAULT_REPEAT_DAYS, avoid_cores, worn_today
 
 CLOSET = Closet(os.environ.get("SWEEP_CLOSET", Path(__file__).parent / "closet"))
@@ -124,6 +126,14 @@ def compat_embeddings(items: list[dict]) -> dict:
                 st.warning(f"Couldn't prepare items for the learned model ({type(e).__name__}); "
                            "using what's ready, or the color rules.")
     return have
+
+
+def model_scoring(items: list[dict]) -> dict:
+    """generate_outfits kwargs: the learned model when it can score this closet, else the rules."""
+    emb = compat_embeddings(items)
+    if load_compat_model() is not None and sum(it["id"] in emb for it in items) >= 2:
+        return {"scorer": "model", "embeddings": emb}
+    return {"scorer": "rules"}
 
 
 def item_label(it: dict) -> str:
@@ -333,7 +343,7 @@ def outfits_tab():
     if not outs:
         if avoid:
             st.warning(f"Everything possible has been worn in the last {repeat_days} days. "
-                       "Lower *Don't repeat outfits for* in ⚙️ Settings below.")
+                       "Lower *Don't repeat outfits for* in ⚙️ Settings at the bottom of the page.")
         else:
             st.warning("No complete outfits possible yet. You need tops + bottoms, or a dress.")
     elif avoid:
@@ -341,7 +351,6 @@ def outfits_tab():
 
     for idx, o in enumerate(outs):
         outfit_card(o, f"o{idx}", {"occasion": occasion, "weather": weather, "scorer": scorer})
-    settings_panel()
 
 
 def outfit_card(o, key: str, context: dict, vote: bool = True, wear: bool = True) -> None:
@@ -378,14 +387,95 @@ def settings_panel() -> None:
         if days != settings.get("repeat_days", DEFAULT_REPEAT_DAYS):
             CLOSET.update_settings(repeat_days=int(days))
             st.rerun()
+        occ = st.selectbox("Usual occasion for Today", list(OCCASIONS), key="set_default_occasion",
+                           index=list(OCCASIONS).index(settings.get("default_occasion", "casual")))
+        if occ != settings.get("default_occasion", "casual"):
+            CLOSET.update_settings(default_occasion=occ)
+            st.rerun()
+        place = settings.get("place")
+        st.caption(f"📍 Weather city: **{wx.place_label(place)}**" if place else "📍 No city set: Today asks for the weather.")
+        q = st.text_input("City for weather", key="set_city_query", placeholder="e.g. Durham")
+        if st.button("Find city", key="find_city", disabled=not q.strip()):
+            try:
+                st.session_state.city_matches = wx.geocode(q.strip())
+                if not st.session_state.city_matches:
+                    st.warning("No city found with that name.")
+            except Exception as e:
+                st.session_state.city_matches = []
+                st.warning(f"Couldn't reach the weather service ({type(e).__name__}). Try again when online.")
+        matches = st.session_state.get("city_matches") or []
+        if matches:
+            k = st.selectbox("Which one?", range(len(matches)), format_func=lambda i: wx.place_label(matches[i]),
+                             key="set_city_pick")
+            if st.button("Save city", key="save_city"):
+                CLOSET.update_settings(place=matches[k])
+                st.session_state.city_matches = []
+                st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Today tab
+# ---------------------------------------------------------------------------
+def todays_weather() -> tuple[str, str | None]:
+    """(weather level, description or None). Automatic from the saved city; asks when offline."""
+    place = CLOSET.load_settings().get("place")
+    s = wx.today(place, CLOSET.root / "weather_cache.json") if place else None
+    if s:
+        rain = "  ☔ maybe bring a jacket or umbrella" if (s.get("rain_chance") or 0) >= 50 else ""
+        return s["weather"], f"📍 {place['name']}: {wx.describe(s)}{rain}"
+    st.caption("📍 Set your city in ⚙️ Settings (bottom of the page) for automatic weather." if not place
+               else "📡 Can't get the forecast right now. Pick today's weather:")
+    return st.segmented_control("Weather", list(WEATHER), default="mild", key="today_weather") or "mild", None
+
+
+def today_tab():
+    all_items = load_items()
+    items = available(all_items)
+    if not items:
+        st.info("Scan your closet first." if not all_items else "Everything is in the wash! 🧺")
+        return
+    level, desc = todays_weather()
+    if desc:
+        st.caption(desc)
+    settings = CLOSET.load_settings()
+    occasion = st.segmented_control("Occasion", list(OCCASIONS), key="today_occasion",
+                                    default=settings.get("default_occasion", "casual")) or "casual"
+    by_id = {it["id"]: it for it in items}
+    day = time.strftime("%Y-%m-%d")
+    path = CLOSET.root / "today.json"
+    saved = todays.load_pick(path, day, occasion, level, by_id)
+    if saved:
+        o = Outfit(items=[by_id[i] for i in saved["ids"]], score=saved["score"], reasons=saved["reasons"])
+    else:
+        skipped = todays.load_state(path, day, occasion, level)["skipped"]
+        days = int(settings.get("repeat_days", DEFAULT_REPEAT_DAYS))
+        avoid = avoid_cores(CLOSET.load_wear_log(), {it["id"]: it for it in all_items}, days)
+        kw = dict(feedback=CLOSET.load_feedback(), **model_scoring(items))
+        o = todays.pick(items, occasion, level, avoid, skipped, **kw)
+        if o is None and skipped:  # skipped every option: start over from the best
+            skipped = []
+            o = todays.pick(items, occasion, level, avoid, skipped, **kw)
+        if o is None:
+            st.warning("No outfit possible today: everything was worn recently or is in the wash. "
+                       "Lower *Don't repeat outfits for* in ⚙️ Settings, or mark items clean.")
+            return
+        todays.save_pick(path, o, occasion, level, skipped, day)
+    st.markdown("#### Today's outfit")
+    outfit_card(o, "today", {"occasion": occasion, "weather": level, "source": "today"})
+    if st.button("🔄 Show me another", key="today_another"):
+        todays.skip(path, day, occasion, level)
+        st.rerun()
 
 
 # ---------------------------------------------------------------------------
 st.markdown("### 🧺 Sweep")
-scan, closet, outfits = st.tabs(["Scan", "Closet", "Outfits"])
-with scan:
-    scan_tab()
-with closet:
-    closet_tab()
+today, outfits, closet, scan = st.tabs(["Today", "Outfits", "Closet", "Scan"])
+with today:
+    today_tab()
 with outfits:
     outfits_tab()
+with closet:
+    closet_tab()
+with scan:
+    scan_tab()
+settings_panel()

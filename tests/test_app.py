@@ -85,3 +85,69 @@ def test_i_wore_this_logs_today_and_is_not_suggested_again(closet):
     at.number_input(key="set_repeat_days").set_value(0).run()
     assert closet.load_settings()["repeat_days"] == 0
     assert not any("worn in the last" in c.value for c in at.caption)
+
+
+# ---- 3. outfit of the day -----------------------------------------------------------
+def today_ids(at):
+    import json
+    return json.loads((at_closet_root(at) / "today.json").read_text())["ids"]
+
+
+def at_closet_root(at):
+    import os
+    from pathlib import Path
+    return Path(os.environ["SWEEP_CLOSET"])
+
+
+def test_today_without_a_city_asks_for_the_weather_and_stays_put(closet):
+    at = run_app()
+    assert at.segmented_control(key="today_weather").value == "mild"
+    assert any("Set your city" in c.value for c in at.caption)
+    first = today_ids(at)
+    assert today_ids(run_app()) == first                          # same pick when you reopen
+    at.button(key="today_another").click().run()
+    assert today_ids(at) != first
+    closet.set_in_wash([today_ids(at)[0]])
+    assert today_ids(run_app())[0] not in {it["id"] for it in closet.load_items() if it.get("in_wash")}
+
+
+def test_today_uses_the_forecast_for_the_saved_city(closet, monkeypatch):
+    from sweep import weather as wx
+
+    from .test_today import DAILY, PLACE
+    closet.update_settings(place=PLACE)
+    monkeypatch.setattr(wx, "forecast", lambda lat, lon: wx.summarize(DAILY))
+    at = run_app()
+    assert any("Durham" in c.value and "cool" in c.value and "☔" in c.value for c in at.caption)
+    assert not [s for s in at.segmented_control if s.key == "today_weather"]   # no manual pick needed
+    import json
+    assert json.loads((closet.root / "today.json").read_text())["weather"] == "cool"
+
+
+def test_today_offline_falls_back_to_manual_weather(closet, monkeypatch):
+    from sweep import weather as wx
+
+    from .test_today import PLACE
+
+    def offline(lat, lon):
+        raise OSError("no network")
+    closet.update_settings(place=PLACE)
+    monkeypatch.setattr(wx, "forecast", offline)
+    at = run_app()
+    assert any("Can't get the forecast" in c.value for c in at.caption)
+    at.segmented_control(key="today_weather").set_value("cold").run()
+    import json
+    assert json.loads((closet.root / "today.json").read_text())["weather"] == "cold"
+
+
+def test_set_city_in_settings(closet, monkeypatch):
+    from sweep import weather as wx
+
+    from .test_today import PLACE
+    monkeypatch.setattr(wx, "geocode", lambda q: [PLACE, {**PLACE, "region": "England", "country": "UK"}])
+    at = run_app()
+    at.text_input(key="set_city_query").input("Durham").run()
+    at.button(key="find_city").click().run()
+    at.selectbox(key="set_city_pick").select_index(1).run()
+    at.button(key="save_city").click().run()
+    assert closet.load_settings()["place"]["country"] == "UK"
