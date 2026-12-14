@@ -85,10 +85,15 @@ def test_best_crop_prefers_sharp_large_and_not_cut_off():
 def test_end_to_end_scan_with_fakes_and_append(closet_video, tmp_path):
     out = tmp_path / "closet"
     cfg = ScanConfig(threshold=0.25, min_detections=1)
-    fakes = dict(detector=FakeDetector(), segmenter=FakeSegmenter(), embedder=FakeEmbedder())
+    fakes = dict(detector=FakeDetector(), segmenter=FakeSegmenter(), embedder=FakeEmbedder(),
+                 compat_embedder=FakeEmbedder())
     res = run_scan(closet_video, out, cfg, **fakes, progress=lambda f, m: None)
 
     items = Closet(out).load_items()
+    from sweep.compat import load_default
+    if load_default() is not None:  # every new item gets an outfit-model vector, tagged with its encoder
+        compat = Closet(out).load_compat_embeddings(load_default().encoder)
+        assert set(compat) == {it["id"] for it in items} and not res.compat_note
     got = sorted((it["category"], it["color"]["name"]) for it in items)
     assert got == sorted([("top", "red"), ("bottom", "denim"), ("outerwear", "forest green"),
                           ("shoes", "white"), ("dress", "pink")])

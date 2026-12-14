@@ -32,3 +32,14 @@ def get_embedder(device: str | None = None):
 
     log.info("loading FashionCLIP")
     return FashionClipEmbedder(device=device)
+
+
+@lru_cache(maxsize=None)
+def get_compat_embedder(encoder: str, device: str | None = None):
+    """The image encoder the outfit compatibility model was trained on (see sweep.compat)."""
+    from .embed import COMPAT_ENCODERS, SiglipImageEmbedder
+
+    if encoder not in COMPAT_ENCODERS:
+        raise ValueError(f"no app embedder for compatibility encoder {encoder!r}")
+    log.info("loading %s", encoder)
+    return SiglipImageEmbedder(COMPAT_ENCODERS[encoder], device=device)

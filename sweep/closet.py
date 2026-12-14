@@ -2,7 +2,8 @@
 
 Layout of a closet folder:
     items.json            list of item dicts
-    embeddings.npz        ids + vectors (used to dedupe new scans against the closet)
+    embeddings.npz        ids + FashionCLIP vectors (tagging, and deduping new scans against the closet)
+    compat_embeddings.npz ids + vectors from the outfit model's encoder (ZooClaw-FashionSigLIP2)
     items/<id>.png        best RGBA cutout
     items/<id>_thumb.jpg  small thumbnail on white for the phone UI
     feedback.json         outfit thumbs up/down
@@ -81,9 +82,12 @@ class Closet:
                         if it.get(key):
                             (self.root / it[key]).unlink(missing_ok=True)
             self.save_items([it for it in items if it["id"] not in ids])
-            ids_e, vecs = self.load_embeddings()
-            keep = [i for i, x in enumerate(ids_e) if x not in ids]
-            self.save_embeddings([ids_e[i] for i in keep], vecs[keep] if len(vecs) else vecs)
+            for name in ("embeddings", "compat_embeddings"):
+                ids_e, vecs = self.load_embeddings(name)
+                keep = [i for i, x in enumerate(ids_e) if x not in ids]
+                if len(keep) < len(ids_e):
+                    self.save_embeddings([ids_e[i] for i in keep], vecs[keep] if len(vecs) else vecs, name,
+                                         self._encoder_of(name))
 
     def merge_items(self, keep_id: str, merge_ids: list[str]) -> None:
         """Merge duplicates into keep_id: sum detection counts, average embeddings."""
@@ -106,19 +110,52 @@ class Closet:
             self.delete_items(merge_ids)
 
     # ---- embeddings ---------------------------------------------------------
-    def load_embeddings(self) -> tuple[list[str], np.ndarray]:
-        p = self.root / "embeddings.npz"
+    # "embeddings": FashionCLIP (dedupe + tagging). "compat_embeddings": the outfit model's encoder,
+    # one vector per item from its saved cutout; its .npz records which encoder made it.
+    def load_embeddings(self, name: str = "embeddings") -> tuple[list[str], np.ndarray]:
+        p = self.root / f"{name}.npz"
         if not p.exists():
             return [], np.zeros((0, 0), np.float32)
         z = np.load(p, allow_pickle=False)
         return [str(x) for x in z["ids"]], z["vectors"]
 
-    def save_embeddings(self, ids: list[str], vectors: np.ndarray) -> None:
+    def save_embeddings(self, ids: list[str], vectors: np.ndarray, name: str = "embeddings",
+                        encoder: str | None = None) -> None:
         with LOCK:
             self.root.mkdir(parents=True, exist_ok=True)
-            tmp = self.root / "embeddings.tmp.npz"
-            np.savez(tmp, ids=np.array(ids, dtype=str), vectors=np.asarray(vectors, np.float32))
-            os.replace(tmp, self.root / "embeddings.npz")
+            tmp = self.root / f"{name}.tmp.npz"
+            extra = {"encoder": np.array(encoder)} if encoder else {}
+            np.savez(tmp, ids=np.array(ids, dtype=str), vectors=np.asarray(vectors, np.float32), **extra)
+            os.replace(tmp, self.root / f"{name}.npz")
+
+    def _encoder_of(self, name: str) -> str | None:
+        p = self.root / f"{name}.npz"
+        if not p.exists():
+            return None
+        z = np.load(p, allow_pickle=False)
+        return str(z["encoder"]) if "encoder" in z.files else None
+
+    def load_compat_embeddings(self, encoder: str) -> dict[str, np.ndarray]:
+        """id -> vector from `encoder`; empty if the stored vectors came from a different encoder."""
+        p = self.root / "compat_embeddings.npz"
+        if not p.exists():
+            return {}
+        z = np.load(p, allow_pickle=False)
+        if "encoder" not in z.files or str(z["encoder"]) != encoder:
+            return {}
+        return dict(zip((str(x) for x in z["ids"]), z["vectors"]))
+
+    def add_compat_embeddings(self, encoder: str, vectors: dict[str, np.ndarray]) -> None:
+        """Add/replace vectors for these ids (vectors from another encoder are dropped)."""
+        if not vectors:
+            return
+        with LOCK:
+            have = self.load_compat_embeddings(encoder)
+            have.update(vectors)
+            live = {it["id"] for it in self.load_items()}
+            ids = [i for i in have if i in live]
+            self.save_embeddings(ids, np.stack([have[i] for i in ids]) if ids else np.zeros((0, 0)),
+                                 "compat_embeddings", encoder)
 
     # ---- feedback -----------------------------------------------------------
     def load_feedback(self) -> list[dict]:

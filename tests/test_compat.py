@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from sweep.compat import DEFAULT_PATH, CompatModel
+from sweep.compat import DEFAULT_PATH, SWEEP_TO_POLYVORE, CompatModel
 from sweep.outfits import ModelHarmony, generate_outfits, score_outfit
 
 from .test_outfits import BY_ID, CLOSET, outfit
@@ -63,10 +63,93 @@ def test_bundled_weights_load():
     if not DEFAULT_PATH.exists():
         pytest.skip("no exported model")
     m = CompatModel.load()
-    assert m.w1.shape[1] == 512 and m.normalize
-    assert m.embed(np.ones((2, 512), np.float32)).shape == (2, m.w2.shape[0])
-    assert m.meta["test"]["compat_auc"] > 0.85 and m.score_std > 0 and m.rules_visual_std > 0
+    assert m.encoder == "zooclaw_fashionsiglip2" and m.in_dim == 768 and m.normalize and m.has_pool
+    x = np.ones((3, m.in_dim), np.float32)
+    assert m.embed(x).shape == (3, m.w2.shape[0])
+    assert np.isfinite(m.outfit_score(x, ["top", "bottom", "shoes"]))
+    assert {m.type_index(c) for c in SWEEP_TO_POLYVORE} == {m.type_names.index(t) for t in SWEEP_TO_POLYVORE.values()}
+    assert m.meta["test"]["compat_auc"] > 0.9 and m.meta["numpy_valid_auc"] == pytest.approx(m.meta["valid"]["compat_auc"], abs=1e-3)
+    assert m.score_std > 0 and m.rules_visual_std > 0
     json.dumps(m.meta)
+
+
+def test_category_map_is_the_inverse_of_the_training_map():
+    baselines = pytest.importorskip("compat.baselines")
+    assert {v: k for k, v in baselines.TO_SWEEP.items()} == SWEEP_TO_POLYVORE
+
+
+def attention_model(seed=0, n_types=11, d=6, a=4):
+    rng = np.random.default_rng(seed)
+    return CompatModel({"w1": rng.normal(size=(8, D)), "b1": rng.normal(size=8), "w2": rng.normal(size=(d, 8)),
+                        "b2": rng.normal(size=d), "normalize": True, "type_emb": rng.normal(size=(n_types, d)),
+                        "q_w": rng.normal(size=(a, d)), "q_b": rng.normal(size=a), "k_w": rng.normal(size=(a, d)),
+                        "k_b": rng.normal(size=a), "type_names": np.array([f"t{i}" for i in range(n_types)])})
+
+
+def test_attention_score_matches_the_training_code():
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from compat.models import PairwiseMLP
+    from compat.outfit_train import AttentionPool, pooled_distance
+
+    m = attention_model()
+    net = PairwiseMLP(in_dim=D, hidden=8, out_dim=6, normalize=True).eval()
+    pool = AttentionPool(6, 11, 4).eval()
+    with torch.no_grad():
+        for mod, (w, b) in ((net.net[0], ("w1", "b1")), (net.net[3], ("w2", "b2")), (pool.q, ("q_w", "q_b")),
+                            (pool.k, ("k_w", "k_b"))):
+            mod.weight.copy_(torch.from_numpy(getattr(m, w))); mod.bias.copy_(torch.from_numpy(getattr(m, b)))
+        pool.type_emb.weight.copy_(torch.from_numpy(m.type_emb))
+    x = np.random.default_rng(3).normal(size=(5, D)).astype(np.float32)
+    types = [0, 3, 3, 7, 10]
+    bank = SimpleNamespace(emb=torch.from_numpy(x), types=torch.tensor(types))
+    rows = torch.arange(5)[None]
+    with torch.no_grad():
+        ref = -pooled_distance(net, pool, bank, rows, rows, ~torch.eye(5, dtype=torch.bool)[None], "cpu").mean()
+    assert m.outfit_score(x, types) == pytest.approx(float(ref), abs=1e-5)
+    assert m.outfit_score(x, ["t0", "t3", "t3", "t7", "t10"]) == pytest.approx(float(ref), abs=1e-5)
+    w = m.attention(m.general(x), types)
+    assert np.allclose(w.sum(1), 1) and np.allclose(np.diag(w), 0)
+    with pytest.raises(ValueError):
+        m.outfit_score(x)  # attention needs categories
+
+
+def test_harmony_uses_categories_with_an_attention_model():
+    m = attention_model()
+    m.type_names = ["tops", "bottoms", "all-body", "outerwear", "shoes"] + m.type_names[5:]
+    emb = {it["id"]: np.random.default_rng(k).normal(size=D).astype(np.float32) for k, it in enumerate(CLOSET)}
+    combo = outfit("tee_red", "jeans", "sneakers")
+    term, _ = ModelHarmony(m, emb).score(combo)
+    x = np.stack([emb[it["id"]] for it in combo])
+    assert term == pytest.approx(m.calibrated(m.outfit_score(x, [it["category"] for it in combo])))
+
+
+def test_product_shot_is_square_white_and_tight():
+    from sweep.embed import product_shot
+
+    rgba = np.zeros((40, 100, 4), np.uint8)
+    rgba[10:30, 20:60] = (200, 0, 0, 255)  # a 20 x 40 red item in a transparent 40 x 100 crop
+    out = product_shot(rgba)
+    assert out.shape == (40, 40, 3)                     # square, item fills the longer side
+    assert (out[10:30, :] == (200, 0, 0)).all() and (out[:10] == 255).all() and (out[30:] == 255).all()
+    full = np.dstack([np.full((30, 30, 3), 7, np.uint8), np.full((30, 30), 255, np.uint8)])
+    assert (product_shot(full) == 7).all()             # an opaque square image is unchanged
+
+
+def test_closet_compat_embeddings(tmp_path):
+    from sweep.closet import Closet
+
+    c = Closet(tmp_path)
+    c.save_items([{"id": i, "image": f"items/{i}.png"} for i in ("a", "b", "c")])
+    c.add_compat_embeddings("enc1", {"a": np.ones(4), "b": np.zeros(4), "gone": np.ones(4)})
+    assert set(c.load_compat_embeddings("enc1")) == {"a", "b"}   # ids not in the closet are dropped
+    assert c.load_compat_embeddings("enc2") == {}                 # another encoder's vectors are never used
+    c.add_compat_embeddings("enc1", {"c": np.full(4, 2.0)})
+    assert set(c.load_compat_embeddings("enc1")) == {"a", "b", "c"}
+    c.delete_items(["b"])
+    assert set(c.load_compat_embeddings("enc1")) == {"a", "c"}
+    assert not (tmp_path / "embeddings.npz").exists()             # FashionCLIP store untouched
 
 
 def _embeddings(groups):

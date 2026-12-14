@@ -80,8 +80,9 @@ class ModelHarmony:
     def __init__(self, model: CompatModel, embeddings: dict[str, np.ndarray]):
         self.model = model
         ids = [i for i, v in embeddings.items() if v is not None]
-        z = model.embed(np.stack([embeddings[i] for i in ids])) if ids else np.zeros((0, 1))
-        self.z = dict(zip(ids, z))
+        g = model.general(np.stack([embeddings[i] for i in ids])) if ids else np.zeros((0, 1))
+        self.g = dict(zip(ids, g))
+        self.z = dict(zip(ids, g / (np.linalg.norm(g, axis=-1, keepdims=True) + 1e-12) if model.normalize else g))
 
     def score(self, items: list[dict]) -> tuple[float, list[tuple[float, str]]]:
         its = [it for it in items if it["id"] in self.z]
@@ -89,7 +90,8 @@ class ModelHarmony:
             return 0.0, []
         pairs = [(float(np.linalg.norm(self.z[a["id"]] - self.z[b["id"]])), a, b)
                  for a, b in itertools.combinations(its, 2)]
-        term = self.model.calibrated(-float(np.mean([d for d, _, _ in pairs])))
+        types = [self.model.type_index(it["category"]) for it in its] if self.model.has_pool else None
+        term = self.model.calibrated(self.model.outfit_term(np.stack([self.g[it["id"]] for it in its]), types))
         notes = []
         if term >= 0.15:
             notes.append((term, "pieces look like they belong together"))
@@ -257,7 +259,8 @@ def generate_outfits(
     """Top-n diverse outfits for the occasion/weather.
 
     scorer="model" scores visual harmony with the learned compatibility model; it needs each
-    item's FashionCLIP embedding (`embeddings`, id -> vector) and uses the bundled weights unless
+    item's image embedding from the model's encoder (`embeddings`, id -> vector; see
+    Closet.load_compat_embeddings) and uses the bundled weights unless
     `model` is given.
     """
     fb = FeedbackModel(feedback)

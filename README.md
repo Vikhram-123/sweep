@@ -20,7 +20,8 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-* The first scan downloads ~1.5 GB of models into `~/.cache/huggingface`. After that, everything runs offline.
+* The first scan downloads ~3 GB of models into `~/.cache/huggingface` (~1.5 GB for scanning, ~1.5 GB for the
+  outfit model's image encoder). After that, everything runs offline.
 * If you installed Python from python.org and see `CERTIFICATE_VERIFY_FAILED` anywhere, run
   `/Applications/Python\ 3.*/Install\ Certificates.command` once.
 
@@ -103,7 +104,8 @@ SWEEP_CLOSET=scripts/demo_data/closet ./run.sh
 * **Detect** (`sweep/detect.py`): Grounding DINO with a clothing prompt; drops tiny or near-full-frame boxes, duplicate boxes, and boxes that cover only part of another garment.
 * **Dedupe** (`sweep/dedupe.py`): agglomerative clustering on `cosine(FashionCLIP) + color + category penalty`, with a hard penalty for two detections in the same frame (they must be different garments). Detector labels are noisy (a coat is "dress" in one frame, "jacket" in the next), so related categories get only a small penalty. A final pass merges look-alike clusters that never share a frame, and drops clusters made only of thin strips at the frame edge.
 * **Tag** (`sweep/tagging.py`, `sweep/colors.py`): the category is a vote between the detector and FashionCLIP. Color comes from k-means in LAB over masked pixels, mapped to 30 named colors with neutral/bold flags. Type and pattern come from FashionCLIP zero-shot; formality and warmth from a lookup table (`sweep/taxonomy.py`).
-* **Outfits** (`sweep/outfits.py`, pure numpy): color harmony (neutrals go with anything, one bold color is a statement, clashing bold hues are penalized), one pattern max, light/dark contrast, formality vs. occasion, warmth vs. weather (outerwear adds warmth), plus feedback. Picks are diversified so the top N don't all share the same items.
+* **Outfit model** (`sweep/compat.py`, pure numpy; weights in `sweep/compat_model.npz`): the default outfit scorer. Each item is embedded with ZooClaw-FashionSigLIP2 from its best cutout, padded to a square product shot like the Polyvore images it was trained on (stored in `closet/compat_embeddings.npz`; the Outfits tab fills in items scanned before this existed). An MLP maps embeddings into a compatibility space, and each item's distance to the rest of the outfit is weighted by category-aware attention. Trained on Polyvore Outfits (disjoint) with a listwise fill-in-the-blank loss: test AUC 0.935, FITB 71.7% over 3 seeds; picked on validation (see `results/app.md`). It replaces the color, pattern and contrast rules; occasion, weather and feedback rules still apply. Export: `python -m compat.export <run> --out sweep/compat_model.npz`.
+* **Outfits** (`sweep/outfits.py`, pure numpy): the **Style scoring** toggle switches between the learned model and the original color rules, for comparison. Color rules: color harmony (neutrals go with anything, one bold color is a statement, clashing bold hues are penalized), one pattern max, light/dark contrast, formality vs. occasion, warmth vs. weather (outerwear adds warmth), plus feedback. Picks are diversified so the top N don't all share the same items.
 
 ### Memory note (Apple Silicon)
 

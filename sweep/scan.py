@@ -67,6 +67,7 @@ class ScanResult:
     dropped_partial_clusters: int = 0
     debug_dir: str = ""
     seconds: float = 0.0
+    compat_note: str = ""  # set when new items could not get outfit-model embeddings
 
 
 def _bgr(rgb: np.ndarray) -> np.ndarray:
@@ -116,7 +117,11 @@ def _load_default_models(cfg: ScanConfig):
 
 
 def run_scan(video: str | Path, out: str | Path, cfg: ScanConfig | None = None, *,
-             detector=None, segmenter=None, embedder=None, progress: ProgressFn | None = None) -> ScanResult:
+             detector=None, segmenter=None, embedder=None, compat_embedder="auto",
+             progress: ProgressFn | None = None) -> ScanResult:
+    """Scan a closet video into `out`. compat_embedder: the outfit model's image encoder for new
+    items ("auto" loads the one the bundled model was trained on; None skips it, and the app fills
+    the vectors in later from the saved cutouts)."""
     cfg = cfg or ScanConfig()
     t_start = time.time()
     progress = progress or _cli_progress(t_start)
@@ -216,7 +221,7 @@ def run_scan(video: str | Path, out: str | Path, cfg: ScanConfig | None = None, 
     existing = closet.load_items()
     ex_ids, ex_vecs = closet.load_embeddings()
     ex_pos = {x: i for i, x in enumerate(ex_ids)}
-    new_items, new_vecs = [], []
+    new_items, new_vecs, new_cutouts = [], [], {}
     now = time.time()
     for k, g in enumerate(groups):
         q = quality_scores(sharp[g], area[g], score[g], edge[g], fill[g])
@@ -266,8 +271,19 @@ def run_scan(video: str | Path, out: str | Path, cfg: ScanConfig | None = None, 
             "added_at": now, "user_edited": False,
         })
         new_vecs.append(vec)
+        new_cutouts[item_id] = best.cutout
         res.added.append(item_id)
         progress(0.88 + 0.1 * (k + 1) / len(groups), f"Tagged {len(new_items)} new items")
+
+    # 7b. outfit-model embeddings: ZooClaw on each new item's cutout as a product shot ----
+    compat_vecs, compat_encoder = {}, None
+    if new_cutouts and compat_embedder is not None:
+        progress(0.985, "Embedding new items for outfit scoring")
+        try:
+            compat_vecs, compat_encoder = _compat_embed(new_cutouts, compat_embedder, cfg)
+        except Exception as e:  # never lose a scan over this; the app backfills from the cutouts
+            log.warning("outfit-model embedding failed: %s", e)
+            res.compat_note = f"outfit-model embedding skipped ({type(e).__name__}); the Outfits tab will add it"
 
     # 8. save (re-read under the lock so concurrent app edits aren't lost) -------
     with LOCK:
@@ -281,6 +297,8 @@ def run_scan(video: str | Path, out: str | Path, cfg: ScanConfig | None = None, 
         if new_vecs:
             all_vecs = np.vstack([vecs_e, new_vecs]) if len(vecs_e) else np.array(new_vecs)
             closet.save_embeddings(ids_e + [it["id"] for it in new_items], all_vecs)
+        if compat_vecs:
+            closet.add_compat_embeddings(compat_encoder, compat_vecs)
     res.seconds = round(time.time() - t_start, 1)
     if cfg.debug:
         import json
@@ -289,6 +307,29 @@ def run_scan(video: str | Path, out: str | Path, cfg: ScanConfig | None = None, 
             json.dump({**res.__dict__, "video": str(video), "config": cfg.__dict__}, f, indent=2)
     progress(1.0, f"Done: {len(res.added)} new items, {len(res.matched)} already in closet")
     return res
+
+
+def compat_embed_cutouts(cutouts: dict[str, np.ndarray], embedder) -> dict[str, np.ndarray]:
+    """id -> outfit-model embedding of each RGBA cutout, framed like a Polyvore product shot."""
+    from .embed import product_shot
+
+    ids = list(cutouts)
+    vecs = embedder.embed_images([product_shot(cutouts[i]) for i in ids]) if ids else []
+    return dict(zip(ids, vecs))
+
+
+def _compat_embed(cutouts: dict[str, np.ndarray], embedder, cfg: ScanConfig):
+    from .compat import load_default
+
+    model = load_default()
+    if model is None:
+        return {}, None
+    if embedder == "auto":
+        from .models import get_compat_embedder
+
+        free_memory()
+        embedder = get_compat_embedder(model.encoder, cfg.device)
+    return compat_embed_cutouts(cutouts, embedder), model.encoder
 
 
 def main(argv: list[str] | None = None) -> None:

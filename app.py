@@ -94,6 +94,37 @@ def load_items() -> list[dict]:
     return CLOSET.load_items()
 
 
+def compat_embeddings(items: list[dict]) -> dict:
+    """Outfit-model vectors for the closet, computing any that are missing (items scanned before
+    the model existed, or a scan that could not load it) from each item's saved cutout."""
+    model = load_compat_model()
+    if model is None:
+        return {}
+    have = CLOSET.load_compat_embeddings(model.encoder)
+    missing = [it for it in items if it["id"] not in have and (CLOSET.root / it["image"]).exists()]
+    job = job_slot()["job"]
+    if missing and not (job and not job.done):  # a running scan has the GPU; try again after it
+        with st.spinner(f"Preparing {len(missing)} item(s) for the learned outfit model (one-time)…"):
+            try:
+                import cv2
+
+                from sweep.models import get_compat_embedder
+                from sweep.scan import compat_embed_cutouts
+
+                cutouts = {}
+                for it in missing:
+                    im = cv2.imread(str(CLOSET.root / it["image"]), cv2.IMREAD_UNCHANGED)
+                    if im is not None and im.ndim == 3 and im.shape[2] == 4:
+                        cutouts[it["id"]] = cv2.cvtColor(im, cv2.COLOR_BGRA2RGBA)
+                CLOSET.add_compat_embeddings(model.encoder, compat_embed_cutouts(
+                    cutouts, get_compat_embedder(model.encoder)))
+                have = CLOSET.load_compat_embeddings(model.encoder)
+            except Exception as e:
+                st.warning(f"Couldn't prepare items for the learned model ({type(e).__name__}); "
+                           "using what's ready, or the color rules.")
+    return have
+
+
 def item_label(it: dict) -> str:
     return f"{CAT_ICON.get(it['category'], '')} {it['color']['name']} {it['subtype']}"
 
@@ -161,6 +192,8 @@ def scan_status():
         r = job.result
         st.success(f"Added **{len(r.added)}** new items · {len(set(r.matched))} already in your closet · "
                    f"{r.n_frames} frames, {r.n_detections} detections · {r.seconds:.0f}s")
+        if getattr(r, "compat_note", ""):
+            st.caption(r.compat_note)
         new = [it for it in load_items() if it["id"] in set(r.added)]
         for it in grid(new, 4):
             thumb(it)
@@ -251,15 +284,15 @@ def outfits_tab():
         return
     occasion = st.segmented_control("Occasion", list(OCCASIONS), default="casual", key="occasion") or "casual"
     weather = st.segmented_control("Weather", list(WEATHER), default="mild", key="weather") or "mild"
-    ids_e, vecs = CLOSET.load_embeddings()
-    embeddings = dict(zip(ids_e, vecs))
-    model_ok = load_compat_model() is not None and any(it["id"] in embeddings for it in items)
+    embeddings = compat_embeddings(items)
+    model_ok = load_compat_model() is not None and sum(it["id"] in embeddings for it in items) >= 2
     scorer = st.segmented_control(
         "Style scoring", ["model", "rules"] if model_ok else ["rules"], key="scorer",
         default="model" if model_ok else "rules",
         format_func=lambda s: {"model": "Learned model", "rules": "Color rules"}[s],
-        help="Learned model: trained on 17k Polyvore outfits to judge which pieces go together. "
-             "Color rules: the hand-written color/pattern/contrast rules. Occasion and weather apply to both.",
+        help="Learned model (default): trained on 17k Polyvore outfits to judge which pieces go together "
+             "(ZooClaw-FashionSigLIP2 image features, attention over the outfit). Color rules: the hand-written "
+             "color/pattern/contrast rules, kept for comparison. Occasion and weather apply to both.",
     ) or "rules"
     by_id = {it["id"]: it for it in items}
     must = st.selectbox("Must include", [None] + [it["id"] for it in items], key="must",
