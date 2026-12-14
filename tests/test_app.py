@@ -151,3 +151,40 @@ def test_set_city_in_settings(closet, monkeypatch):
     at.selectbox(key="set_city_pick").select_index(1).run()
     at.button(key="save_city").click().run()
     assert closet.load_settings()["place"]["country"] == "UK"
+
+
+# ---- 4. will this go with my closet? --------------------------------------------------
+def with_model_vectors(closet, seed=0):
+    """Give every test item an outfit-model vector so the learned model and threshold apply."""
+    import numpy as np
+
+    from sweep.compat import load_default
+    m = load_default()
+    if m is None:
+        pytest.skip("no bundled model")
+    rng = np.random.default_rng(seed)
+    unit = lambda: (v := rng.normal(size=m.in_dim).astype(np.float32)) / np.linalg.norm(v)
+    closet.add_compat_embeddings(m.encoder, {it["id"]: unit() for it in closet.load_items()})
+    return m, unit
+
+
+def test_will_it_go_shows_a_verdict_and_i_bought_it_adds_the_item(closet):
+    import numpy as np
+
+    from sweep.tryon import Candidate
+    m, unit = with_model_vectors(closet)
+    at = AppTest.from_file(str(APP), default_timeout=60)
+    cutout = np.zeros((32, 32, 4), np.uint8)
+    cutout[4:28, 4:28] = (20, 30, 90, 255)
+    at.session_state["tryon"] = Candidate(
+        {"id": "cand01", "category": "bottom", "subtype": "chinos", "pattern": "solid", "formality": 2, "warmth": 3,
+         "color": {"name": "navy", "rgb": [20, 30, 90], "lab": [20, 10, -30], "neutral": True, "bold": False}},
+        cutout, np.ones(64, np.float32), unit(), True)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    headers = " ".join(mk.value for mk in at.markdown)
+    assert any(t in headers for t in ("Great buy", "Okay", "Skip it")) and "good outfits with your closet" in headers
+    assert len(closet.load_items()) == len(CLOSET)  # nothing saved yet
+    at.button(key="tryon_bought").click().run()
+    assert "cand01" in {it["id"] for it in closet.load_items()}
+    assert "cand01" in closet.load_compat_embeddings(m.encoder)

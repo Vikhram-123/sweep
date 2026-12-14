@@ -468,8 +468,114 @@ def today_tab():
 
 
 # ---------------------------------------------------------------------------
+# More tab: tools
+# ---------------------------------------------------------------------------
+@st.cache_resource(max_entries=2)
+def outfit_index(items_key: tuple, emb_key: float):
+    """The closet's OutfitIndex (cached per closet version: items.json and compat vectors mtimes)."""
+    from sweep.good import OutfitIndex
+
+    model = load_compat_model()
+    return OutfitIndex(load_items(), CLOSET.load_compat_embeddings(model.encoder), model)
+
+
+def closet_index():
+    """OutfitIndex for the whole closet, or None (with a message) if the model can't score it."""
+    items = load_items()
+    model = load_compat_model()
+    if model is None:
+        st.info("The learned outfit model isn't bundled, so this tool is unavailable.")
+        return None
+    compat_embeddings(items)  # fills in any missing vectors first
+    p = CLOSET.root / "compat_embeddings.npz"
+    idx = outfit_index((len(items), CLOSET.items_path.stat().st_mtime), p.stat().st_mtime if p.exists() else 0.0)
+    if idx.threshold is None:
+        st.warning("No good-outfit threshold for this model: run `python -m compat.calibrate_good` on the Mac.")
+        return None
+    return idx
+
+
+VERDICT_STYLE = {"great": ("✅", "Great buy"), "okay": ("🤔", "Okay"), "skip": ("⛔", "Skip it")}
+
+
+def tryon_tool():
+    st.markdown("#### Will this go with my closet?")
+    st.caption("A photo of something you're thinking of buying: in a store, or a screenshot of a product page. "
+               "Nothing is added to your closet unless you tap **I bought it**.")
+    idx = closet_index()
+    if idx is None:
+        return
+    photo = st.file_uploader("Photo of the item", type=["jpg", "jpeg", "png", "webp"], key="tryon_upload")
+    if st.toggle("Use the camera instead", key="tryon_cam_on"):
+        photo = st.camera_input("Take a photo", key="tryon_cam") or photo
+    job = job_slot()["job"]
+    busy = bool(job and not job.done)
+    if photo is not None and st.button("Check it", type="primary", key="tryon_go", disabled=busy):
+        import numpy as np
+        from PIL import Image, ImageOps
+
+        from sweep.models import get_compat_embedder, get_detector, get_embedder, get_segmenter
+        from sweep.tryon import analyze_photo
+
+        img = np.asarray(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"))
+        if max(img.shape[:2]) > 1024:
+            s = 1024 / max(img.shape[:2])
+            img = np.asarray(Image.fromarray(img).resize((round(img.shape[1] * s), round(img.shape[0] * s))))
+        with st.spinner("Finding the item and comparing it with your closet… (first time loads the models)"):
+            st.session_state.tryon = analyze_photo(img, get_detector(), get_segmenter(), get_embedder(),
+                                                   get_compat_embedder(idx.model.encoder))
+    if busy:
+        st.caption("A scan is running on the Mac; check items when it's done.")
+    cand = st.session_state.get("tryon")
+    if cand is None:
+        return
+    from sweep.tryon import add_to_closet, evaluate
+
+    items = load_items()
+    by_id = {it["id"]: it for it in items}
+    ids_e, vecs = CLOSET.load_embeddings()
+    v = evaluate(idx, cand, dict(zip(ids_e, vecs)), by_id)
+    c1, c2 = st.columns([1, 2])
+    c1.image(cand.cutout, width="stretch")
+    icon, title = VERDICT_STYLE[v.label]
+    c2.markdown(f"### {icon} {title}")
+    c2.markdown(f"**{cand.item['color']['name']} {cand.item['subtype']}** · {v.n_good} good outfits with your closet")
+    c2.caption(v.reason + ("" if cand.detected else " (No garment found, so the whole photo was used.)"))
+    if v.similar:
+        st.warning("You already own something very similar: " + ", ".join(item_label(by_id[i]) for i, _ in v.similar[:2]))
+    by_all = {**by_id, cand.item["id"]: {**cand.item, "image": "", "thumb": ""}}
+    for k, g in enumerate(v.best):
+        st.caption(f"Outfit {k + 1}")
+        with st.container(border=True):
+            for it in grid([by_all[i] for i in g.ids], max(3, len(g.ids))):
+                if it["id"] == cand.item["id"]:
+                    st.image(cand.cutout, width="stretch")
+                    st.markdown("<p class='item-cap'>✨ new</p>", unsafe_allow_html=True)
+                else:
+                    thumb(it)
+    b1, b2 = st.columns(2)
+    if b1.button("🛍️ I bought it", key="tryon_bought"):
+        add_to_closet(CLOSET, cand, idx.model.encoder)
+        st.session_state.tryon = None
+        st.toast("Added to your closet")
+        st.rerun()
+    if b2.button("Clear", key="tryon_clear"):
+        st.session_state.tryon = None
+        st.rerun()
+
+
+MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool)}
+
+
+def more_tab():
+    tool = st.segmented_control("Tool", list(MORE_TOOLS), key="more_tool", default="tryon",
+                                format_func=lambda k: MORE_TOOLS[k][0], label_visibility="collapsed") or "tryon"
+    MORE_TOOLS[tool][1]()
+
+
+# ---------------------------------------------------------------------------
 st.markdown("### 🧺 Sweep")
-today, outfits, closet, scan = st.tabs(["Today", "Outfits", "Closet", "Scan"])
+today, outfits, closet, scan, more = st.tabs(["Today", "Outfits", "Closet", "Scan", "More"])
 with today:
     today_tab()
 with outfits:
@@ -478,4 +584,9 @@ with closet:
     closet_tab()
 with scan:
     scan_tab()
+with more:
+    if load_items():
+        more_tab()
+    else:
+        st.info("Scan your closet first.")
 settings_panel()
