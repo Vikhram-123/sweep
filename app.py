@@ -564,7 +564,68 @@ def tryon_tool():
         st.rerun()
 
 
-MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool)}
+@st.cache_resource(max_entries=8)
+def cached_gaps(version: tuple, category: str | None, _idx, _catalog):
+    from sweep.gaps import find_gaps
+
+    return find_gaps(_idx, _catalog, top=5, category=category)
+
+
+def image_or_icon(path, category: str) -> None:
+    if path.exists():
+        st.image(str(path), width="stretch")
+    else:
+        st.markdown(f"<p style='font-size:2.2rem;text-align:center'>{CAT_ICON.get(category, '👕')}</p>",
+                    unsafe_allow_html=True)
+
+
+def gaps_tool():
+    from sweep.gaps import load_catalog, shopping_link
+
+    st.markdown("#### Closet gaps")
+    st.caption("The one thing to add that would unlock the most new good outfits with what you own. "
+               "Ideas come from ~700 kinds of item in the Polyvore catalog; kinds you already own are skipped.")
+    catalog = load_catalog()
+    if catalog is None:
+        st.info("Build the item catalog once on the Mac: `python -m compat.build_catalog` (about 10 s).")
+        return
+    idx = closet_index()
+    if idx is None:
+        return
+    cat = st.segmented_control("Kind", ["any"] + CATEGORIES, default="any", key="gaps_cat",
+                               format_func=lambda c: "Any" if c == "any" else f"{CAT_ICON[c]} {c}") or "any"
+    p = CLOSET.root / "compat_embeddings.npz"
+    version = (len(idx), CLOSET.items_path.stat().st_mtime, p.stat().st_mtime if p.exists() else 0.0)
+    with st.spinner("Trying ~700 kinds of item against your closet…"):
+        gaps = cached_gaps(version, None if cat == "any" else cat, idx, catalog)
+    if not gaps:
+        st.info("Nothing in the catalog would add a good outfit. Scan more of your closet first.")
+        return
+    by_id = {it["id"]: it for it in load_items()}
+    for rank, g in enumerate(gaps):
+        with st.container(border=True):
+            c1, c2 = st.columns([1, 3])
+            with c1:
+                image_or_icon(catalog.thumb(g.item), g.category)
+            title = f"**{g.label}**" if rank else f"### ⭐ {g.label}"
+            c2.markdown(title)
+            c2.caption(f"+{g.n_new:,.0f} new good outfits · {CAT_ICON[g.category]} {g.category}")
+            link = shopping_link(g)  # placeholder: no shopping or affiliate links yet
+            c2.caption(f"[Where to buy]({link})" if link else "🔗 Shopping links: coming later")
+            if rank == 0:
+                for k, ex in enumerate(g.examples):
+                    st.caption(f"Example outfit {k + 1}")
+                    cols = st.columns(max(3, len(ex.ids)))
+                    for col, i in zip(cols, ex.ids):
+                        with col:
+                            if i in by_id:
+                                thumb(by_id[i])
+                            else:
+                                image_or_icon(catalog.thumb(g.item), g.category)
+                                st.markdown(f"<p class='item-cap'>✨ {g.label}</p>", unsafe_allow_html=True)
+
+
+MORE_TOOLS = {"tryon": ("🛍️ Will it go?", tryon_tool), "gaps": ("🧩 Gaps", gaps_tool)}
 
 
 def more_tab():

@@ -188,3 +188,24 @@ def test_will_it_go_shows_a_verdict_and_i_bought_it_adds_the_item(closet):
     at.button(key="tryon_bought").click().run()
     assert "cand01" in {it["id"] for it in closet.load_items()}
     assert "cand01" in closet.load_compat_embeddings(m.encoder)
+
+
+# ---- 5. closet gaps --------------------------------------------------------------------
+def test_gaps_tool_suggests_one_item_with_examples(closet, tmp_path, monkeypatch):
+    from .test_gaps import KINDS, write_catalog
+    m, _ = with_model_vectors(closet)
+    write_catalog(tmp_path / "catalog", KINDS, dim=m.in_dim)
+    monkeypatch.setenv("SWEEP_CATALOG", str(tmp_path / "catalog"))
+    at = run_app()
+    at.segmented_control(key="more_tool").set_value("gaps").run()
+    assert not at.exception, [e.value for e in at.exception]
+    text = " ".join(x.value for x in at.markdown) + " ".join(c.value for c in at.caption)
+    assert "⭐" in text and "new good outfits" in text and "Shopping links: coming later" in text
+
+
+def test_gaps_tool_without_a_catalog_explains_how_to_build_it(closet, tmp_path, monkeypatch):
+    with_model_vectors(closet)
+    monkeypatch.setenv("SWEEP_CATALOG", str(tmp_path / "nothing_here"))
+    at = run_app()
+    at.segmented_control(key="more_tool").set_value("gaps").run()
+    assert any("compat.build_catalog" in i.value for i in at.info)

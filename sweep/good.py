@@ -68,7 +68,10 @@ class OutfitIndex:
         x = np.stack([embeddings[i] for i in self.ids]) if n else np.zeros((0, self.model.in_dim), np.float32)
         g = self.model.general(x)
         z = g / (np.linalg.norm(g, axis=-1, keepdims=True) + 1e-12) if self.model.normalize else g
-        self.D = np.linalg.norm(z[:, None] - z[None], axis=-1).astype(np.float32)
+        z64 = z.astype(np.float64)  # |a-b|^2 = |a|^2 + |b|^2 - 2ab: no (n, n, d) temporary
+        sq = (z64 * z64).sum(-1)
+        self.D = np.sqrt(np.maximum(sq[:, None] + sq[None] - 2 * z64 @ z64.T, 0)).astype(np.float32)
+        np.fill_diagonal(self.D, 0)
         self.L = None
         if self.model.has_pool and n:
             types = [self.model.type_index(c) for c in self.cat]

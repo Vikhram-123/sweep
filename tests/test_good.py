@@ -26,6 +26,13 @@ def embeddings(items, seed=0):
     return {it["id"]: rng.normal(size=D).astype(np.float32) for it in items}
 
 
+def mid_threshold(scores) -> float:
+    """A threshold halfway between the two scores around the median, so float noise can't flip a tie."""
+    s = np.sort(np.asarray(list(scores)))
+    k = len(s) // 2
+    return float((s[k - 1] + s[k]) / 2)
+
+
 def brute_force(items, emb, model, t, exclude=(), must=None):
     """Every valid outfit, scored one at a time with CompatModel.outfit_score."""
     by = {c: [it for it in items if it["category"] == c and it["id"] not in exclude]
@@ -46,7 +53,7 @@ def brute_force(items, emb, model, t, exclude=(), must=None):
 def test_index_scores_match_the_model_and_counts_match_brute_force():
     m, emb = closet_model(), embeddings(CLOSET)
     scores = sorted(s for _, s in brute_force(CLOSET, emb, m, -np.inf).items())
-    t = float(np.median(scores))  # about half the outfits are "good"
+    t = mid_threshold(scores)  # about half the outfits are "good"
     idx = OutfitIndex(CLOSET, emb, m, threshold=t)
     for C, s in idx.scored():
         for row, sc in zip(C[:20], s[:20]):
@@ -63,7 +70,7 @@ def test_index_scores_match_the_model_and_counts_match_brute_force():
 
 def test_exclude_must_and_per_item_counts():
     m, emb = closet_model(), embeddings(CLOSET, seed=1)
-    t = float(np.median(list(brute_force(CLOSET, emb, m, -np.inf).values())))
+    t = mid_threshold(brute_force(CLOSET, emb, m, -np.inf).values())
     idx = OutfitIndex(CLOSET, emb, m, threshold=t)
     assert idx.count_good(exclude={"jeans"}) == len(brute_force(CLOSET, emb, m, t, exclude={"jeans"}))
     assert idx.count_good(must="jeans") == len(brute_force(CLOSET, emb, m, t, must="jeans"))
@@ -76,7 +83,7 @@ def test_exclude_must_and_per_item_counts():
 
 def test_with_items_adds_a_candidate():
     m, emb = closet_model(), embeddings(CLOSET, seed=2)
-    t = float(np.median(list(brute_force(CLOSET, emb, m, -np.inf).values())))
+    t = mid_threshold(brute_force(CLOSET, emb, m, -np.inf).values())
     idx = OutfitIndex(CLOSET, emb, m, threshold=t)
     new = {"id": "new_top", "category": "top"}
     bigger = idx.with_items([new], {"new_top": np.ones(D, np.float32)})
